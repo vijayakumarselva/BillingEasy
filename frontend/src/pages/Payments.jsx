@@ -530,6 +530,19 @@ export function PaymentDialog({ open, onClose, direction = "received", onSaved, 
             <div className="space-y-1.5">
               <Label>Amount *</Label>
               <Input type="number" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} data-testid="pay-amount-input" />
+              {(() => {
+                // Paying a supplier more than the bill: say where the rest goes.
+                if (activeDir !== "paid" || editId || !form.invoice_id) return null;
+                const bill = linkedItem?.id === form.invoice_id
+                  ? linkedItem : openItems.invoices.find(i => i.id === form.invoice_id);
+                const extra = Math.round((Number(form.amount || 0) - Number(bill?.outstanding ?? Infinity)) * 100) / 100;
+                if (!(extra > 0.5)) return null;
+                return (
+                  <p className="text-[11px] text-emerald-700" data-testid="pay-excess-hint">
+                    {inr(extra)} over this bill — kept as advance with the supplier and adjusted against their next bill.
+                  </p>
+                );
+              })()}
             </div>
             <div className="space-y-1.5">
               <Label>Date</Label>

@@ -824,7 +824,71 @@ def purchase_payable(pur: dict) -> float:
 
 def po_label(pur: dict) -> str:
     """Display number for a purchase: system PO number, falling back to the supplier bill no."""
-    return pur.get("po_no") or po_label(pur)
+    return pur.get("po_no") or pur.get("bill_no") or ""
+
+
+async def allocate_supplier_payments(org_id: str, bills: Optional[list] = None) -> dict:
+    """Knock supplier payments off purchase bills, Tally-style, and find what is left over.
+
+    1. A payment linked to a bill pays that bill, up to what the bill is payable.
+    2. Anything paid over a bill (or against a cancelled bill), plus any payment
+       not linked to a bill, goes into that supplier's advance pool.
+    3. The pool is knocked off that supplier's open bills, oldest first.
+    4. Whatever is still in the pool is an advance sitting with the supplier;
+       it adjusts itself against the next bill booked for them.
+
+    Sets on each bill: paid, payable, due, advance_adjusted, excess_paid.
+    Returns {party_id: advance_left}.
+    """
+    if bills is None:
+        bills = await db.purchases.find({"org_id": org_id}, {"_id": 0}).to_list(5000)
+    by_id = {b["id"]: b for b in bills}
+    direct = {}
+    pool = {}
+    async for pay in db.payments.find(
+            {"org_id": org_id, "direction": "paid"},
+            {"_id": 0, "invoice_id": 1, "expense_id": 1, "party_id": 1, "amount": 1}):
+        amt = float(pay.get("amount") or 0)
+        if amt <= 0:
+            continue
+        inv_id = pay.get("invoice_id")
+        if inv_id and inv_id in by_id:
+            direct[inv_id] = direct.get(inv_id, 0) + amt
+        elif not inv_id and not pay.get("expense_id") and pay.get("party_id"):
+            pool[pay["party_id"]] = pool.get(pay["party_id"], 0) + amt
+
+    for b in bills:
+        payable = purchase_payable(b)
+        got = direct.get(b["id"], 0)
+        b["payable"] = payable
+        b["advance_adjusted"] = 0
+        if (b.get("status") or "").lower() == "cancelled":
+            b["paid"] = 0
+            b["excess_paid"] = round(got, 2)
+        else:
+            b["paid"] = min(got, payable)
+            b["excess_paid"] = round(max(got - payable, 0), 2)
+        if b["excess_paid"] > 0 and b.get("party_id"):
+            pool[b["party_id"]] = pool.get(b["party_id"], 0) + b["excess_paid"]
+
+    open_bills = sorted(
+        (b for b in bills if (b.get("status") or "").lower() != "cancelled"
+         and (b.get("type") or "purchase") != "debit_note"),
+        key=lambda b: (b.get("purchase_date") or "", b.get("created_at") or ""))
+    for b in open_bills:
+        avail = pool.get(b.get("party_id"), 0)
+        remaining = b["payable"] - b["paid"]
+        if avail <= 0.005 or remaining <= 0.005:
+            continue
+        take = round(min(avail, remaining), 2)
+        b["paid"] += take
+        b["advance_adjusted"] = take
+        pool[b["party_id"]] = avail - take
+
+    for b in bills:
+        b["paid"] = round(b["paid"], 2)
+        b["due"] = round(max(b["payable"] - b["paid"], 0), 2)
+    return {pid: round(v, 2) for pid, v in pool.items() if v > 0.5}
 
 
 # ---------------- AUTH ----------------
@@ -6387,6 +6451,26 @@ async def vendor_ytd(party_id: str, current: float = 0, exclude_id: str = "",
     }
 
 
+@api.get("/purchases/supplier-advances")
+async def supplier_advances(party_id: str = Query(None),
+                            ctx=Depends(require_permission("purchase.view"))):
+    """Money sitting with suppliers: paid over their bills and not yet knocked off.
+
+    It adjusts itself against the supplier's next bill; this is what is left
+    after every open bill has had its share.
+    """
+    advances = await allocate_supplier_payments(ctx["org_id"])
+    if party_id:
+        advances = {party_id: advances.get(party_id, 0)}
+    ids = [k for k, v in advances.items() if v > 0]
+    names = {p["id"]: p["name"] async for p in db.parties.find(
+        {"org_id": ctx["org_id"], "id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1})} if ids else {}
+    rows = [{"party_id": k, "party_name": names.get(k, "\u2014"), "advance": v}
+            for k, v in advances.items() if v > 0]
+    rows.sort(key=lambda r: -r["advance"])
+    return {"suppliers": rows, "total": round(sum(r["advance"] for r in rows), 2)}
+
+
 @api.get("/purchases")
 async def list_purchases(ctx=Depends(require_permission("purchase.view"))):
     items = await db.purchases.find(biz_filter(ctx), {"_id": 0}).sort("purchase_date", -1).to_list(500)
@@ -6411,54 +6495,23 @@ async def list_purchases(ctx=Depends(require_permission("purchase.view"))):
             cur = await db.purchases.find_one({"org_id": ctx["org_id"], "id": i["id"]}, {"_id": 0, "po_no": 1})
             i["po_no"] = (cur or {}).get("po_no", "")
 
-    # ── Compute paid / due from payments ──────────────────────────────────────
-    # Directly-linked payments first, then FIFO-allocate any unlinked supplier
-    # payments from the same party across that party's open bills (Tally-style).
-    pur_ids = {i["id"] for i in items}
-    direct_paid = {}
-    unlinked_by_party = {}
-    async for pay in db.payments.find(
-        {"org_id": ctx["org_id"], "direction": "paid"},
-        {"_id": 0, "invoice_id": 1, "party_id": 1, "amount": 1, "date": 1}):
-        amt = pay.get("amount") or 0
-        if amt <= 0:
-            continue
-        inv_id = pay.get("invoice_id")
-        if inv_id and inv_id in pur_ids:
-            direct_paid[inv_id] = direct_paid.get(inv_id, 0) + amt
-        elif not inv_id and pay.get("party_id"):
-            unlinked_by_party.setdefault(pay["party_id"], []).append(pay)
-
+    # ── Compute paid / due from payments (see allocate_supplier_payments) ────
+    # Allocate across every bill the org has, not just this business profile's,
+    # so an advance follows the supplier wherever the next bill is booked.
+    all_bills = await db.purchases.find(
+        {"org_id": ctx["org_id"], "party_id": {"$in": party_ids}}, {"_id": 0}).to_list(5000)
+    advances = await allocate_supplier_payments(ctx["org_id"], all_bills)
+    alloc = {b["id"]: b for b in all_bills}
     for i in items:
-        i["paid"] = direct_paid.get(i["id"], 0)
-
-    # FIFO-allocate unlinked payments to that party's oldest open bills
-    for party_id, pays in unlinked_by_party.items():
-        pool = sum(p.get("amount") or 0 for p in pays)
-        if pool <= 0:
-            continue
-        bills = sorted(
-            (b for b in items
-             if b["party_id"] == party_id
-             and (b.get("status") or "").lower() not in ("cancelled",)),
-            key=lambda b: b.get("purchase_date") or "")
-        for b in bills:
-            if pool <= 0:
-                break
-            grand = purchase_payable(b)
-            remaining = grand - b.get("paid", 0)
-            if remaining <= 0:
-                continue
-            take = min(pool, remaining)
-            b["paid"] = b.get("paid", 0) + take
-            pool -= take
+        a = alloc.get(i["id"], {})
+        for k in ("paid", "payable", "due", "advance_adjusted", "excess_paid"):
+            i[k] = a.get(k, 0)
+        i["supplier_advance"] = advances.get(i["party_id"], 0)
 
     # Derive payment status + persist a "paid" status back so it sticks
     for i in items:
-        grand = purchase_payable(i)
+        grand = i["payable"]
         paid = i.get("paid", 0)
-        i["payable"] = grand
-        i["due"] = round(max(grand - paid, 0), 2)
         cur = (i.get("status") or "").lower()
         if cur == "cancelled":
             i["payment_status"] = "cancelled"
@@ -6564,7 +6617,20 @@ async def create_purchase(body: PurchaseIn, ctx=Depends(get_org_ctx)):
         for it in body.items:
             if it.product_id:
                 await db.products.update_one(org_filter(ctx, {"id": it.product_id}), {"$inc": {"stock": it.qty}})
-    return strip_id(doc)
+    # Any advance already with this supplier knocks off the new bill.
+    out = strip_id(doc)
+    party_bills = await db.purchases.find(
+        {"org_id": ctx["org_id"], "party_id": body.party_id}, {"_id": 0}).to_list(5000)
+    left = (await allocate_supplier_payments(ctx["org_id"], party_bills)).get(body.party_id, 0)
+    mine = next((b for b in party_bills if b["id"] == doc["id"]), {})
+    out["advance_adjusted"] = mine.get("advance_adjusted", 0)
+    out["due"] = mine.get("due", doc["net_payable"])
+    out["supplier_advance"] = left
+    if out["advance_adjusted"] > 0 and out["due"] <= 0.01 * max(doc["net_payable"], 0):
+        await db.purchases.update_one({"org_id": ctx["org_id"], "id": doc["id"]},
+            {"$set": {"status": "paid", "status_changed_at": datetime.utcnow().isoformat()}})
+        out["status"] = "paid"
+    return out
 
 
 @api.patch("/purchases/{pid}/cancel")
@@ -7032,18 +7098,14 @@ async def get_open_items(party_id: str = Query(None), direction: str = Query("re
         pur_party_ids = list({p["party_id"] for p in purchases if p.get("party_id")})
         pmap = {p["id"]: p["name"] async for p in db.parties.find(
             {"org_id": ctx["org_id"], "id": {"$in": pur_party_ids}}, {"_id": 0, "id": 1, "name": 1})} if pur_party_ids else {}
-        pur_ids = [p["id"] for p in purchases]
-        pur_paid_map = {}
-        if pur_ids:
-            async for p in db.payments.aggregate([
-                {"$match": {"org_id": ctx["org_id"], "invoice_id": {"$in": pur_ids}}},
-                {"$group": {"_id": "$invoice_id", "paid": {"$sum": "$amount"}}},
-            ]):
-                pur_paid_map[p["_id"]] = p["paid"]
+        all_bills = await db.purchases.find({"org_id": ctx["org_id"]}, {"_id": 0}).to_list(5000)
+        await allocate_supplier_payments(ctx["org_id"], all_bills)
+        alloc = {b["id"]: b for b in all_bills}
         for pur in purchases:
+            a = alloc.get(pur["id"], {})
             total = purchase_payable(pur)
-            paid = pur_paid_map.get(pur["id"], 0)
-            outstanding = round(total - paid, 2)
+            paid = a.get("paid", 0)
+            outstanding = a.get("due", round(total - paid, 2))
             # Always include — don't filter by outstanding.
             # When editing an existing payment the purchase may appear "fully paid"
             # because this payment itself is already counted; filtering it out causes

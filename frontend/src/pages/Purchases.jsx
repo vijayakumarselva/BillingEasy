@@ -135,6 +135,9 @@ export default function Purchases() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [whFilter, setWhFilter] = useState("all");
+  // Money paid over a bill stays with the supplier as an advance until a
+  // later bill uses it up.
+  const [advances, setAdvances] = useState([]);
   const nav = useNavigate();
 
   const load = async () => {
@@ -142,6 +145,9 @@ export default function Purchases() {
     const { data } = await api.get("/purchases");
     setList(data);
     setLoading(false);
+    api.get("/purchases/supplier-advances")
+      .then(r => setAdvances(r.data?.suppliers || []))
+      .catch(() => setAdvances([]));
   };
 
   // Options come from the bills themselves, so the lists only ever offer
@@ -435,6 +441,28 @@ export default function Purchases() {
         </p>
       )}
 
+      {!loading && (() => {
+        const shown = supplierFilter === "all"
+          ? advances : advances.filter(a => a.party_name === supplierFilter);
+        if (!shown.length) return null;
+        return (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/20 dark:border-emerald-900 px-4 py-2.5 text-sm"
+            data-testid="supplier-advance-banner">
+            <span className="font-semibold text-emerald-700 dark:text-emerald-400">Advance with suppliers</span>
+            <span className="text-muted-foreground"> · paid over their bills, adjusts against the next bill</span>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
+              {shown.map(a => (
+                <button key={a.party_id} type="button"
+                  className="hover:underline text-left"
+                  onClick={() => setSupplierFilter(a.party_name)}>
+                  {a.party_name} <strong className="text-emerald-700 dark:text-emerald-400 font-mono-fin">{inr(a.advance)}</strong>
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       <Card>
         <div className="overflow-x-auto">
           <table className="app-table">
@@ -467,6 +495,16 @@ export default function Purchases() {
                       {p.tds_amount > 0 && (
                         <div className="text-[11px] text-muted-foreground whitespace-nowrap" title={`TDS u/s 194Q @ ${p.tds_rate}% deducted`}>
                           − TDS {inr(p.tds_amount)}
+                        </div>
+                      )}
+                      {p.advance_adjusted > 0 && (
+                        <div className="text-[11px] text-emerald-700 whitespace-nowrap" title="Knocked off from money already paid to this supplier">
+                          Advance adjusted {inr(p.advance_adjusted)}
+                        </div>
+                      )}
+                      {p.excess_paid > 0 && (
+                        <div className="text-[11px] font-semibold text-emerald-700 whitespace-nowrap" title="Paid over this bill — kept as advance with the supplier">
+                          Excess paid {inr(p.excess_paid)} → advance
                         </div>
                       )}
                       {p.status !== "cancelled" && p.payment_status !== "paid" && (p.tds_amount > 0 || p.paid > 0) && (
@@ -781,6 +819,14 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
   // What has already been bought from this seller this year. When editing a
   // bill, that bill must be left out — otherwise it is counted against itself
   // and appears to have doubled.
+  const [partyAdvance, setPartyAdvance] = useState(0);
+  useEffect(() => {
+    if (!partyId) { setPartyAdvance(0); return; }
+    api.get("/purchases/supplier-advances", { params: { party_id: partyId } })
+      .then(r => setPartyAdvance(r.data?.total || 0))
+      .catch(() => setPartyAdvance(0));
+  }, [partyId]);
+
   useEffect(() => {
     if (!partyId) { setTdsInfo(null); setTdsEnabled(false); return; }
     api.get(`/purchases/vendor-ytd/${partyId}`,
@@ -873,8 +919,15 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
         await api.put(`/purchases/${editDoc.id}`, payload);
         toast.success("Purchase bill updated");
       } else {
-        await api.post("/purchases", payload);
-        toast.success("Purchase bill saved");
+        const { data } = await api.post("/purchases", payload);
+        if (data?.advance_adjusted > 0) {
+          toast.success("Purchase bill saved", {
+            description: `${inr(data.advance_adjusted)} adjusted from supplier advance · ${data.due > 0 ? `${inr(data.due)} still payable` : "fully paid"}`,
+            duration: 7000,
+          });
+        } else {
+          toast.success("Purchase bill saved");
+        }
       }
       handleClose();
       onSaved();
@@ -1213,6 +1266,17 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
                 {inr(netPayable)}
               </span>
             </div>
+            {!editDoc && partyAdvance > 0 && netPayable > 0 && (
+              <div className="flex justify-between px-4 py-2 border-t text-sm bg-emerald-50 dark:bg-emerald-950/20"
+                data-testid="purchase-advance-adjust">
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  Advance with supplier ({inr(partyAdvance)}) — adjusted on save
+                </span>
+                <span className="font-mono-fin text-emerald-700 dark:text-emerald-400">
+                  − {inr(Math.min(partyAdvance, netPayable))}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
