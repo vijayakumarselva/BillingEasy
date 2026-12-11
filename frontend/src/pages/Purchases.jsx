@@ -945,12 +945,12 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto" data-testid="purchase-dialog">
+      <DialogContent className="max-w-5xl sm:w-[calc(100vw-2rem)]" data-testid="purchase-dialog">
         <DialogHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <DialogTitle>{editDoc ? `Edit Bill — ${editDoc.bill_no}` : "New Purchase Bill"}</DialogTitle>
             {!showScan && (
-              <Button size="sm" variant="outline" onClick={() => setShowScan(true)} className="gap-1.5 text-xs mr-6">
+              <Button size="sm" variant="outline" onClick={() => setShowScan(true)} className="gap-1.5 text-xs sm:mr-6">
                 <ScanLine className="h-3.5 w-3.5" /> Upload & Scan Bill
               </Button>
             )}
@@ -963,8 +963,8 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
         )}
 
         {/* Header fields */}
-        <div className="grid sm:grid-cols-4 gap-3">
-          <div className="space-y-1.5 sm:col-span-2">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="space-y-1.5 col-span-2">
             <Label>Supplier *</Label>
             <PartySelect
               parties={suppliers} value={partyId} onChange={setPartyId}
@@ -1001,7 +1001,7 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
             </Select>
           </div>
           {branches.length > 0 && (
-            <div className="space-y-1.5 sm:col-span-2">
+            <div className="space-y-1.5 col-span-2">
               <Label>Receiving Branch / GSTIN</Label>
               <Select value={branchId} onValueChange={setBranchId}>
                 <SelectTrigger data-testid="purchase-branch-select"><SelectValue placeholder="HO — Primary GSTIN (default)" /></SelectTrigger>
@@ -1016,7 +1016,7 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
           )}
           {/* Warehouse — always shown for stock purchases */}
           {purchaseCategory === "stock" && (
-            <div className="space-y-1.5 sm:col-span-2">
+            <div className="space-y-1.5 col-span-2">
               <Label className="flex items-center gap-1.5"><Warehouse className="h-3.5 w-3.5" /> Receiving Warehouse</Label>
               <Select value={warehouseId} onValueChange={setWarehouseId}>
                 <SelectTrigger><SelectValue placeholder="Select warehouse (optional)" /></SelectTrigger>
@@ -1032,11 +1032,11 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
             </div>
           )}
           {purchaseCategory === "stock" && (<>
-            <div className="space-y-1.5 sm:col-span-2">
+            <div className="space-y-1.5 col-span-1 md:col-span-2">
               <Label>e-Way Bill No</Label>
               <Input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="e.g. 282235713434" data-testid="purchase-eway-input" />
             </div>
-            <div className="space-y-1.5 sm:col-span-2">
+            <div className="space-y-1.5 col-span-1 md:col-span-2">
               <Label>Vehicle No</Label>
               <Input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="e.g. TN34MB4437" data-testid="purchase-vehicle-input" />
             </div>
@@ -1088,7 +1088,7 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
             <p className="text-xs text-muted-foreground mb-2">Service / expense purchase — no stock movement.</p>
           )}
 
-          <div className="overflow-x-auto rounded-lg border">
+          <div className="hidden sm:block overflow-x-auto rounded-lg border">
             <table className="app-table">
               <thead>
                 <tr>
@@ -1109,7 +1109,7 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
                       <td>
                         {purchaseCategory === "stock" && (
                           <Select value={it.product_id} onValueChange={(v) => pickProduct(i, v)}>
-                            <SelectTrigger className="h-9 w-44"><SelectValue placeholder="Pick product" /></SelectTrigger>
+                            <SelectTrigger className="h-9 w-full min-w-[11rem]"><SelectValue placeholder="Pick product" /></SelectTrigger>
                             <SelectContent>
                               {products.length === 0 && (
                                 <div className="px-3 py-2 text-xs text-muted-foreground max-w-[16rem]">
@@ -1150,6 +1150,69 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
                 })}
               </tbody>
             </table>
+          </div>
+          {/* Phone: one card per line, fields stacked — no sideways scrolling. */}
+          <div className="sm:hidden space-y-3">
+            {items.map((it, i) => {
+              const { taxable, gst, total } = calcLine(it, gstMode);
+              return (
+                <div key={i} className="rounded-lg border p-3 space-y-2" data-testid={`purchase-line-card-${i}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-muted-foreground">Item {i + 1}</span>
+                    <Button size="icon" variant="ghost" className="h-7 w-7 -mr-1"
+                      onClick={() => setItems(items.filter((_, idx) => idx !== i))}>
+                      <Trash2 className="h-4 w-4 text-rose-500" />
+                    </Button>
+                  </div>
+                  {purchaseCategory === "stock" && (
+                    <Select value={it.product_id} onValueChange={(v) => pickProduct(i, v)}>
+                      <SelectTrigger className="h-10"><SelectValue placeholder="Pick product" /></SelectTrigger>
+                      <SelectContent>
+                        {products.length === 0 && (
+                          <div className="px-3 py-2 text-xs text-muted-foreground max-w-[16rem]">
+                            No products in this business profile yet. Type the item name below — the bill still saves, only stock won't move.
+                          </div>
+                        )}
+                        {products.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <Input className="h-10" placeholder={purchaseCategory === "stock" ? "Or type name" : "Service / expense description"}
+                    value={it.name} onChange={(e) => setItem(i, { name: e.target.value })} />
+                  <div className="grid grid-cols-2 gap-2">
+                    {purchaseCategory === "stock" && (
+                      <div className="space-y-1">
+                        <Label className="text-xs">HSN</Label>
+                        <Input className="h-10" value={it.hsn} onChange={(e) => setItem(i, { hsn: e.target.value })} />
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <Label className="text-xs">Qty</Label>
+                      <Input className="h-10" type="number" inputMode="decimal" value={it.qty}
+                        onChange={(e) => setItem(i, { qty: parseFloat(e.target.value || 0) })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Rate {gstMode === "inclusive" ? "(incl. GST)" : "(excl. GST)"}</Label>
+                      <Input className="h-10" type="number" inputMode="decimal" value={it.rate}
+                        onChange={(e) => setItem(i, { rate: parseFloat(e.target.value || 0) })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">GST %</Label>
+                      <Select value={String(it.gst_rate)} onValueChange={(v) => setItem(i, { gst_rate: parseFloat(v) })}>
+                        <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
+                        <SelectContent>{[0, 5, 12, 18, 28].map(r => <SelectItem key={r} value={String(r)}>{r}%</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-baseline pt-1 border-t text-sm">
+                    <span className="text-muted-foreground text-xs">
+                      {gstMode === "inclusive" && it.gst_rate > 0 ? `Taxable ₹${taxable.toFixed(2)} · GST ₹${gst.toFixed(2)}` : "Amount"}
+                    </span>
+                    <span className="font-mono-fin font-semibold">{inr(total)}</span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
           <Button variant="outline" size="sm" onClick={() => setItems([...items, blank()])} className="mt-2" data-testid="purchase-add-line">
             <Plus className="h-3.5 w-3.5 mr-1" /> Add line
@@ -1233,10 +1296,10 @@ function PurchaseDialog({ open, onClose, onSaved, prefill, editDoc }) {
         )}
 
         {/* Notes + Bill breakdown */}
-        <div className="flex justify-between items-start gap-4">
-          <Textarea placeholder="Notes" rows={2} className="max-w-xs text-sm" value={notes} onChange={(e) => setNotes(e.target.value)} />
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-between sm:items-start gap-4">
+          <Textarea placeholder="Notes" rows={2} className="w-full sm:max-w-xs text-sm" value={notes} onChange={(e) => setNotes(e.target.value)} />
 
-          <div className="min-w-[240px] rounded-lg border text-sm overflow-hidden">
+          <div className="w-full sm:w-auto sm:min-w-[280px] rounded-lg border text-sm overflow-hidden">
             <div className="flex justify-between px-4 py-2 border-b">
               <span className="text-muted-foreground">Taxable Amount</span>
               <span className="font-mono-fin">{inr(totals.taxable)}</span>

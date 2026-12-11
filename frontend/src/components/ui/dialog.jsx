@@ -23,6 +23,14 @@ const DialogOverlay = React.forwardRef(({ className, ...props }, ref) => (
 ))
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
+// A dialog's own width (max-w-3xl, …) is a desktop size: on a phone every
+// dialog is a full-width sheet. Scope bare max-w-* to `sm` so it overrides
+// the default sm:max-w-lg instead of losing to it.
+const desktopWidth = (className) =>
+  typeof className === "string"
+    ? className.replace(/(^|\s)max-w-/g, "$1sm:max-w-")
+    : className;
+
 const DialogContent = React.forwardRef(({ className, children, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay />
@@ -34,7 +42,9 @@ const DialogContent = React.forwardRef(({ className, children, ...props }, ref) 
         // and it is sized off the viewport rather than centred in it — a
         // centred dialog with the keyboard open leaves the fields off-screen.
         // From `sm` up it goes back to a centred dialog.
-        "fixed z-50 inset-x-0 bottom-0 grid max-h-[92dvh] gap-4 overflow-y-auto overscroll-contain " +
+        // minmax(0,1fr): a wide table inside scrolls in its own box rather
+        // than stretching the dialog past the screen edge.
+        "fixed z-50 inset-x-0 bottom-0 grid grid-cols-[minmax(0,1fr)] max-h-[92dvh] gap-4 overflow-y-auto overscroll-contain " +
         "rounded-t-2xl border border-b-0 bg-background p-5 shadow-2xl duration-200 " +
         "pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] " +
         "data-[state=open]:animate-in data-[state=closed]:animate-out " +
@@ -45,7 +55,7 @@ const DialogContent = React.forwardRef(({ className, children, ...props }, ref) 
         "sm:p-6 sm:pb-6 " +
         "sm:data-[state=closed]:slide-out-to-bottom-0 sm:data-[state=open]:slide-in-from-bottom-0 " +
         "sm:data-[state=closed]:zoom-out-95 sm:data-[state=open]:zoom-in-95",
-        className
+        desktopWidth(className)
       )}
       {...props}>
       {/* The sheet's grabber — the affordance that says this panel came from
