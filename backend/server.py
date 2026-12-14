@@ -5786,6 +5786,105 @@ async def customer_ytd(party_id: str, ctx=Depends(get_org_ctx)):
     }
 
 
+# ---------------- CUSTOMER POs ----------------
+# A customer's purchase order (say 10,000 bags) is billed over several sale
+# invoices. Each invoice carries the PO number in po_number; what is pending
+# is the PO quantity less the quantities already invoiced against it.
+class CustomerPOIn(BaseModel):
+    party_id: str
+    po_number: str
+    po_date: str = ""
+    qty: float
+    unit: str = "Bags"
+    notes: str = ""
+    status: str = "open"       # open | closed
+
+
+async def customer_po_usage(org_id: str, party_id: str, po_numbers: list,
+                            exclude_invoice: str = "") -> dict:
+    """Quantity invoiced against each PO number for this customer, with the invoices."""
+    usage = {n: {"invoiced": 0.0, "invoices": []} for n in po_numbers}
+    if not po_numbers:
+        return usage
+    q = {"org_id": org_id, "party_id": party_id, "type": "sale",
+         "po_number": {"$in": po_numbers},
+         "status": {"$nin": ["void", "cancelled"]}}
+    if exclude_invoice:
+        q["id"] = {"$ne": exclude_invoice}
+    async for inv in db.invoices.find(q, {"_id": 0, "id": 1, "invoice_no": 1, "invoice_date": 1,
+                                          "po_number": 1, "items": 1, "status": 1}):
+        qty = round(sum(float(it.get("qty") or 0) for it in inv.get("items") or []), 3)
+        u = usage[inv["po_number"]]
+        u["invoiced"] += qty
+        u["invoices"].append({"id": inv["id"], "invoice_no": inv.get("invoice_no", ""),
+                              "date": inv.get("invoice_date", ""), "qty": qty,
+                              "status": inv.get("status", "")})
+    return usage
+
+
+@api.get("/customer-pos")
+async def list_customer_pos(party_id: str = Query(None), exclude_invoice: str = Query(""),
+                            ctx=Depends(require_permission("invoice.view"))):
+    q = {"org_id": ctx["org_id"]}
+    if party_id:
+        q["party_id"] = party_id
+    pos = await db.customer_pos.find(q, {"_id": 0}).sort("po_date", -1).to_list(1000)
+    by_party = {}
+    for po in pos:
+        by_party.setdefault(po["party_id"], []).append(po["po_number"])
+    usage = {}
+    for pid, nums in by_party.items():
+        for n, u in (await customer_po_usage(ctx["org_id"], pid, nums, exclude_invoice)).items():
+            usage[(pid, n)] = u
+    for po in pos:
+        u = usage.get((po["party_id"], po["po_number"]), {"invoiced": 0, "invoices": []})
+        po["invoiced"] = round(u["invoiced"], 3)
+        po["pending"] = round(max(float(po.get("qty") or 0) - u["invoiced"], 0), 3)
+        po["invoices"] = sorted(u["invoices"], key=lambda i: i["date"])
+    return pos
+
+
+@api.post("/customer-pos")
+async def create_customer_po(body: CustomerPOIn, ctx=Depends(require_permission("invoice.create"))):
+    num = body.po_number.strip()
+    if not num:
+        raise HTTPException(400, "PO number is required")
+    if body.qty <= 0:
+        raise HTTPException(400, "PO quantity must be more than zero")
+    if not await db.parties.find_one(org_filter(ctx, {"id": body.party_id}), {"_id": 0, "id": 1}):
+        raise HTTPException(400, "Customer not found")
+    if await db.customer_pos.find_one({"org_id": ctx["org_id"], "party_id": body.party_id,
+                                       "po_number": num}, {"_id": 0, "id": 1}):
+        raise HTTPException(400, f"PO {num} already exists for this customer")
+    doc = {**body.model_dump(), "po_number": num, "id": str(uuid.uuid4()),
+           "org_id": ctx["org_id"], "created_at": now_iso()}
+    await db.customer_pos.insert_one(doc)
+    return {**strip_id(doc), "invoiced": 0, "pending": body.qty, "invoices": []}
+
+
+@api.put("/customer-pos/{po_id}")
+async def update_customer_po(po_id: str, body: CustomerPOIn,
+                             ctx=Depends(require_permission("invoice.edit"))):
+    cur = await db.customer_pos.find_one({"org_id": ctx["org_id"], "id": po_id}, {"_id": 0})
+    if not cur:
+        raise HTTPException(404, "PO not found")
+    num = body.po_number.strip()
+    update = {**body.model_dump(), "po_number": num, "updated_at": now_iso()}
+    await db.customer_pos.update_one({"org_id": ctx["org_id"], "id": po_id}, {"$set": update})
+    # Renaming the PO keeps its invoices attached to it.
+    if num and num != cur["po_number"]:
+        await db.invoices.update_many(
+            {"org_id": ctx["org_id"], "party_id": cur["party_id"], "po_number": cur["po_number"]},
+            {"$set": {"po_number": num}})
+    return {**cur, **update}
+
+
+@api.delete("/customer-pos/{po_id}")
+async def delete_customer_po(po_id: str, ctx=Depends(require_permission("invoice.delete"))):
+    await db.customer_pos.delete_one({"org_id": ctx["org_id"], "id": po_id})
+    return {"ok": True}
+
+
 @api.get("/invoices")
 async def list_invoices(status: Optional[str] = None, type: Optional[str] = None,
                         party_id: Optional[str] = None, branch_id: Optional[str] = None,

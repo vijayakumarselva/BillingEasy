@@ -11,6 +11,7 @@ import { Trash2, Plus, ArrowLeft, Search, Paperclip, ChevronRight, BarChart2, Re
 import { inr, todayISO, addDaysISO } from "@/lib/format";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import GstinField from "@/components/GstinField";
+import CustomerPOSelect from "@/components/CustomerPOSelect";
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 function blankItem() {
@@ -700,7 +701,9 @@ export default function InvoiceCreate() {
               {/* Order Number */}
               <div>
                 <RLabel>Order Number</RLabel>
-                <Input className="h-9 text-sm" value={orderNo} onChange={e => setOrderNo(e.target.value)} placeholder="e.g. PO-001" data-testid="inv-order-input" />
+                <CustomerPOSelect partyId={partyId} value={orderNo} onChange={setOrderNo}
+                  invoiceId={isEdit ? editId : ""}
+                  thisQty={items.reduce((t, it) => t + (Number(it.qty) || 0), 0)} />
               </div>
 
               {/* Invoice Date + Terms + Due Date */}
